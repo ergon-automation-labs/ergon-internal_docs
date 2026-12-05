@@ -6,6 +6,8 @@ defmodule BotArmyInternalDocs.PulsePublisher do
   alias BotArmyLibraryRuntime.NATS.Publisher
   alias BotArmyLibraryRuntime.SynapseHealth
 
+  alias BotArmyInternalDocs.Stores.DocSourceStore
+
   @version Mix.Project.config()[:version]
   @publish_interval_ms 30 * 1000
   @initial_delay_ms 5_000
@@ -28,9 +30,12 @@ defmodule BotArmyInternalDocs.PulsePublisher do
   end
 
   def publish_pulse do
+    health = health_signal()
+
     payload = %{
       "bot_id" => "internal_docs",
       "status" => "alive",
+      "health" => health,
       "version" => @version,
       "timestamp" => DateTime.utc_now() |> DateTime.to_iso8601()
     }
@@ -40,7 +45,7 @@ defmodule BotArmyInternalDocs.PulsePublisher do
         SynapseHealth.publish(
           source: "bot_army_internal_docs",
           service: "internal_docs",
-          health_signal: "nominal"
+          health_signal: health
         )
 
         Logger.debug("[PulsePublisher] Pulse sent")
@@ -49,6 +54,18 @@ defmodule BotArmyInternalDocs.PulsePublisher do
       {:error, reason} ->
         Logger.warning("[PulsePublisher] Failed to send pulse: #{inspect(reason)}")
         :error
+    end
+  end
+
+  defp health_signal do
+    case DocSourceStore.list() do
+      {:ok, sources} ->
+        if Enum.any?(sources, fn s -> s.enabled && (s.error_count || 0) > 0 end),
+          do: "degraded",
+          else: "nominal"
+
+      _ ->
+        "nominal"
     end
   end
 end

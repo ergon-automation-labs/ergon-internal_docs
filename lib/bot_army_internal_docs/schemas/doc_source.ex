@@ -14,6 +14,8 @@ defmodule BotArmyInternalDocs.Schemas.DocSource do
     field(:enabled, :boolean, default: true)
     field(:last_fetched, :utc_datetime_usec)
     field(:error_count, :integer, default: 0)
+    field(:last_error, :string)
+    field(:last_error_at, :utc_datetime_usec)
     field(:fetch_interval_ms, :integer, default: 3_600_000)
     field(:metadata, :map, default: %{})
     field(:tenant_id, :binary_id)
@@ -34,6 +36,8 @@ defmodule BotArmyInternalDocs.Schemas.DocSource do
     :enabled,
     :last_fetched,
     :error_count,
+    :last_error,
+    :last_error_at,
     :fetch_interval_ms,
     :metadata,
     :user_id

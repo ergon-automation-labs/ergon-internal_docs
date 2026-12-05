@@ -428,7 +428,13 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
     case DocChunkStore.search_by_keyword(query_text, limit, scope) do
       {:ok, chunks} ->
         results = Enum.map(chunks, &chunk_to_result/1)
-        send_reply(reply_to, %{"ok" => true, "results" => results, "count" => length(results), "scope" => scope})
+
+        send_reply(reply_to, %{
+          "ok" => true,
+          "results" => results,
+          "count" => length(results),
+          "scope" => scope
+        })
 
       {:error, reason} ->
         send_reply(reply_to, %{"ok" => false, "error" => inspect(reason)})
@@ -597,6 +603,8 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
       "enabled" => source.enabled,
       "last_fetched" => source.last_fetched,
       "error_count" => source.error_count,
+      "last_error" => source.last_error,
+      "last_error_at" => source.last_error_at,
       "fetch_interval_ms" => source.fetch_interval_ms
     }
   end

@@ -91,7 +91,9 @@ defmodule BotArmyInternalDocs.Ingestion.Poller do
 
         DocSourceStore.update(source.id, %{
           "last_fetched" => DateTime.utc_now(),
-          "error_count" => 0
+          "error_count" => 0,
+          "last_error" => nil,
+          "last_error_at" => nil
         })
 
         Logger.info(
@@ -102,10 +104,15 @@ defmodule BotArmyInternalDocs.Ingestion.Poller do
         Logger.warning("[Poller] Fetch failed for #{source.name}: #{inspect(reason)}")
 
         DocSourceStore.update(source.id, %{
-          "error_count" => source.error_count + 1
+          "error_count" => source.error_count + 1,
+          "last_error" => format_error(reason),
+          "last_error_at" => DateTime.utc_now()
         })
     end
   end
+
+  defp format_error(reason) when is_binary(reason), do: String.slice(reason, 0, 500)
+  defp format_error(reason), do: inspect(reason) |> String.slice(0, 500)
 
   defp fetch(%{source_type: "local_file"} = source) do
     LocalFile.fetch(source.location, source.metadata || %{})
