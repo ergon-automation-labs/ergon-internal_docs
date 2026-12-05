@@ -25,14 +25,14 @@ defmodule BotArmyInternalDocs.Stores.DocChunkStore do
   def mark_embedded(id),
     do: GenServer.call(__MODULE__, {:mark_embedded, id})
 
-  def search_by_vector(vector, limit \\ 5),
-    do: GenServer.call(__MODULE__, {:search_by_vector, vector, limit})
+  def search_by_vector(vector, limit \\ 5, scope \\ "all"),
+    do: GenServer.call(__MODULE__, {:search_by_vector, vector, limit, scope})
 
   def mark_enriched(id, summary, topics),
     do: GenServer.call(__MODULE__, {:mark_enriched, id, summary, topics})
 
-  def search_by_keyword(query_text, limit \\ 10),
-    do: GenServer.call(__MODULE__, {:search_by_keyword, query_text, limit})
+  def search_by_keyword(query_text, limit \\ 10, scope \\ "all"),
+    do: GenServer.call(__MODULE__, {:search_by_keyword, query_text, limit, scope})
 
   @doc """
   Load chunks in `[chunk_index - before, chunk_index + after]` for the same source as `chunk_id`.
@@ -165,25 +165,30 @@ defmodule BotArmyInternalDocs.Stores.DocChunkStore do
     end
   end
 
-  def handle_call({:search_by_vector, vector, limit}, _from, state) do
-    dim = vector_dimension(vector)
+  def handle_call({:search_by_vector, vector, limit}, from, state) do
+    handle_call({:search_by_vector, vector, limit, "all"}, from, state)
+  end
 
-    results =
+  def handle_call({:search_by_vector, vector, limit, scope}, _from, state) do
+    dim = vector_dimension(vector)
+    scope = normalize_scope(scope)
+
+    base =
       if dim == 768 do
         from(c in DocChunk,
           order_by: fragment("embedding_vector_768 <=> ?", ^vector),
           limit: ^limit,
           where: not is_nil(c.embedding_vector_768)
         )
-        |> Repo.all()
       else
         from(c in DocChunk,
           order_by: fragment("embedding_vector <=> ?", ^vector),
           limit: ^limit,
           where: not is_nil(c.embedding_vector)
         )
-        |> Repo.all()
       end
+
+    results = base |> apply_scope(scope) |> Repo.all()
 
     {:reply, {:ok, results}, state}
   end
@@ -260,9 +265,14 @@ defmodule BotArmyInternalDocs.Stores.DocChunkStore do
     {:reply, {:ok, chunks}, state}
   end
 
-  def handle_call({:search_by_keyword, query_text, limit}, _from, state) do
+  def handle_call({:search_by_keyword, query_text, limit}, from, state) do
+    handle_call({:search_by_keyword, query_text, limit, "all"}, from, state)
+  end
+
+  def handle_call({:search_by_keyword, query_text, limit, scope}, _from, state) do
     words = query_text |> String.split(~r/\s+/, trim: true) |> Enum.take(5)
     first_word_like = if words == [], do: nil, else: "%#{hd(words)}%"
+    scope = normalize_scope(scope)
 
     results =
       if words == [] do
@@ -285,6 +295,7 @@ defmodule BotArmyInternalDocs.Stores.DocChunkStore do
               ^first_word_like
             )
         )
+        |> apply_scope(scope)
         |> Repo.all()
       end
 
@@ -312,9 +323,28 @@ defmodule BotArmyInternalDocs.Stores.DocChunkStore do
     end
   end
 
-  defp vector_dimension(vector) when is_list(vector) do
-    Enum.count(vector)
+  @para_category "personal_os"
+
+  defp normalize_scope(scope) when scope in ["para", "docs", "all"], do: scope
+  defp normalize_scope(_), do: "all"
+
+  defp apply_scope(query, "all"), do: query
+
+  defp apply_scope(query, "para") do
+    from(c in query,
+      join: s in assoc(c, :source),
+      where: s.category == @para_category
+    )
   end
+
+  defp apply_scope(query, "docs") do
+    from(c in query,
+      join: s in assoc(c, :source),
+      where: s.category != @para_category
+    )
+  end
+
+  defp vector_dimension(vector) when is_list(vector), do: Enum.count(vector)
 
   defp vector_dimension(vector) when is_map(vector) do
     if Map.has_key?(vector, :data) do

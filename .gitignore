@@ -25,3 +25,9 @@ mix.lock
 *.tar.xz
 _build_cursor_test/
 .push-validated
+
+.version_for_pre_push
+
+.compile-hash
+
+__pycache__/

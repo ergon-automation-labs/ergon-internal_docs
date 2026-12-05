@@ -277,6 +277,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
   end
 
   defp route_message("internal_docs.query", %{"query" => query_text} = payload, reply_to, state) do
+    scope = normalize_scope(Map.get(payload, "scope", "all"))
     Logger.info("[NATS.Consumer] Semantic query: #{String.slice(query_text, 0, 50)}")
     limit = Map.get(payload, "limit", 5)
 
@@ -306,7 +307,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
         {:ok, vector} ->
           search_started_ms = System.monotonic_time(:millisecond)
 
-          case DocChunkStore.search_by_vector(vector, limit) do
+          case DocChunkStore.search_by_vector(vector, limit, scope) do
             {:ok, chunks} ->
               search_duration_ms = System.monotonic_time(:millisecond) - search_started_ms
               total_duration_ms = System.monotonic_time(:millisecond) - total_started_ms
@@ -316,6 +317,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
                 "ok" => true,
                 "results" => results,
                 "count" => length(results),
+                "scope" => scope,
                 "embedding_cache" => if(embedding_cache_hit, do: "hit", else: "miss"),
                 "timing_ms" => %{
                   "embed" => embed_duration_ms,
@@ -337,7 +339,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
 
           search_started_ms = System.monotonic_time(:millisecond)
 
-          case DocChunkStore.search_by_keyword(query_text, limit) do
+          case DocChunkStore.search_by_keyword(query_text, limit, scope) do
             {:ok, chunks} ->
               search_duration_ms = System.monotonic_time(:millisecond) - search_started_ms
               total_duration_ms = System.monotonic_time(:millisecond) - total_started_ms
@@ -347,6 +349,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
                 "ok" => true,
                 "results" => results,
                 "count" => length(results),
+                "scope" => scope,
                 "fallback" => "keyword",
                 "embedding_cache" => if(embedding_cache_hit, do: "hit", else: "miss"),
                 "semantic_error" => inspect(reason),
@@ -420,11 +423,12 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
     Logger.info("[NATS.Consumer] Keyword search: #{String.slice(query_text, 0, 50)}")
 
     limit = Map.get(payload, "limit", 10)
+    scope = normalize_scope(Map.get(payload, "scope", "all"))
 
-    case DocChunkStore.search_by_keyword(query_text, limit) do
+    case DocChunkStore.search_by_keyword(query_text, limit, scope) do
       {:ok, chunks} ->
         results = Enum.map(chunks, &chunk_to_result/1)
-        send_reply(reply_to, %{"ok" => true, "results" => results, "count" => length(results)})
+        send_reply(reply_to, %{"ok" => true, "results" => results, "count" => length(results), "scope" => scope})
 
       {:error, reason} ->
         send_reply(reply_to, %{"ok" => false, "error" => inspect(reason)})
@@ -452,6 +456,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
          state
        ) do
     limit = Map.get(payload, "limit", 5)
+    scope = normalize_scope(Map.get(payload, "scope", "all"))
     normalized = normalize_query(query_text)
     now_ms = System.monotonic_time(:millisecond)
 
@@ -461,9 +466,9 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
     Task.start(fn ->
       total_ms = System.monotonic_time(:millisecond)
 
-      {semantic_ids, embed_ms} = fetch_semantic_ids(query_text, cached_vector, limit)
-      {graph_ids, _} = fetch_graph_ids(query_text, limit)
-      {keyword_ids, _} = fetch_keyword_ids(query_text, limit)
+      {semantic_ids, embed_ms} = fetch_semantic_ids(query_text, cached_vector, limit, scope)
+      {graph_ids, _} = fetch_graph_ids(query_text, limit, scope)
+      {keyword_ids, _} = fetch_keyword_ids(query_text, limit, scope)
 
       merged_ids = rrf_merge([semantic_ids, graph_ids, keyword_ids], limit)
       {:ok, chunks} = DocChunkStore.get_many(merged_ids)
@@ -474,6 +479,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
         "ok" => true,
         "results" => results,
         "count" => length(results),
+        "scope" => scope,
         "timing_ms" => %{
           "embed" => embed_ms,
           "total" => System.monotonic_time(:millisecond) - total_ms
@@ -659,7 +665,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
     |> Map.new()
   end
 
-  defp fetch_semantic_ids(query_text, cached_vector, limit) do
+  defp fetch_semantic_ids(query_text, cached_vector, limit, scope) do
     embed_start = System.monotonic_time(:millisecond)
 
     vector_result =
@@ -673,7 +679,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
 
     case vector_result do
       {:ok, vector} ->
-        case DocChunkStore.search_by_vector(vector, limit) do
+        case DocChunkStore.search_by_vector(vector, limit, scope) do
           {:ok, chunks} -> {Enum.map(chunks, & &1.id), embed_ms}
           _ -> {[], embed_ms}
         end
@@ -683,19 +689,22 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
     end
   end
 
-  defp fetch_graph_ids(query_text, limit) do
+  defp fetch_graph_ids(query_text, limit, _scope) do
     case DocGraph.keyword_search(query_text, limit) do
       {:ok, ids} -> {ids, 0}
       _ -> {[], 0}
     end
   end
 
-  defp fetch_keyword_ids(query_text, limit) do
-    case DocChunkStore.search_by_keyword(query_text, limit) do
+  defp fetch_keyword_ids(query_text, limit, scope) do
+    case DocChunkStore.search_by_keyword(query_text, limit, scope) do
       {:ok, chunks} -> {Enum.map(chunks, & &1.id), 0}
       _ -> {[], 0}
     end
   end
+
+  defp normalize_scope(scope) when scope in ["para", "docs", "all"], do: scope
+  defp normalize_scope(_), do: "all"
 
   defp rrf_merge(id_lists, limit) do
     scores =
