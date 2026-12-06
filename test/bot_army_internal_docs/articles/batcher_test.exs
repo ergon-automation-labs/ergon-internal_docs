@@ -179,6 +179,11 @@ defmodule BotArmyInternalDocs.Articles.BatcherTest do
              ] = BoardSource.candidates(reply)
     end
 
+    test "a stream is asked for its newest rows only, never the whole stream" do
+      assert BoardSource.request_payload("rss_local_stream") ==
+               %{"id" => "rss_local_stream", "evidence_limit" => 400}
+    end
+
     test "fetch names the streams it could not read" do
       request = fn
         "ok_stream" -> {:ok, %{"data" => %{"theory" => %{"id" => "ok_stream", "evidence" => []}}}}

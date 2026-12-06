@@ -8,6 +8,11 @@ defmodule BotArmyInternalDocs.Articles.BoardSource do
 
   @subject "bridge.nexus.intelligence.blackboard.theory.get"
   @timeout_ms 30_000
+  # A batch runs every 30 minutes and a feed adds a few dozen rows in that time, so the newest
+  # 400 per stream is a wide margin. Asking for all of a stream is what stopped rss_local_stream
+  # (1,598 rows) and rss_gaming_stream from answering at all: the reply must fit one NATS
+  # message. A bridge older than 0.5.16 ignores the limit and answers as it always did.
+  @evidence_limit 400
 
   @spec fetch([String.t()], keyword()) :: {[map()], [{String.t(), term()}]}
   def fetch(streams, opts \\ []) do
@@ -40,8 +45,11 @@ defmodule BotArmyInternalDocs.Articles.BoardSource do
     end
   end
 
+  @doc false
+  def request_payload(stream), do: %{"id" => stream, "evidence_limit" => @evidence_limit}
+
   defp request(stream) do
-    case BotArmyLibraryRuntime.NATS.Publisher.request(@subject, %{"id" => stream},
+    case BotArmyLibraryRuntime.NATS.Publisher.request(@subject, request_payload(stream),
            timeout_ms: @timeout_ms
          ) do
       {:ok, %{"ok" => true} = reply} -> {:ok, reply}
