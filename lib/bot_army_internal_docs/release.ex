@@ -5,12 +5,20 @@ defmodule BotArmyInternalDocs.Release do
 
   @app :bot_army_internal_docs
 
+  # MigrationRunner.run/1 reports a failed migration by returning {:error, reason}, and
+  # `eval` exits 0 on any return value. Salt's migrate step therefore saw success while
+  # doc_sources.last_error was never applied (2026-12-06). Raise, so the exit code is real.
   def migrate do
-    MigrationRunner.run(
-      repo_module: BotArmyInternalDocs.Repo,
-      app_module: @app
-    )
+    [repo_module: BotArmyInternalDocs.Repo, app_module: @app]
+    |> MigrationRunner.run()
+    |> raise_on_error()
   end
+
+  @doc false
+  def raise_on_error(:ok), do: :ok
+
+  def raise_on_error({:error, reason}),
+    do: raise("internal_docs migrations failed: #{inspect(reason)}")
 
   def rollback(repo, version) do
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))
