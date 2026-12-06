@@ -1,6 +1,6 @@
 SCRIPTS_DIRECTORY ?= $(abspath $(CURDIR)/../scripts)
 
-.PHONY: setup help deps test test-schemas test-stores test-nats test-integration test-full dialyzer coverage check format clean release publish-release setup-hooks setup-db reset-db logs status push-and-publish ingestion-progress ingestion-refresh ingestion-status ingestion-watch compile sync-release-version
+.PHONY: setup help deps test test-schemas test-stores test-nats test-integration test-full dialyzer coverage check format clean release publish-release setup-hooks setup-db reset-db logs status push-and-publish ingestion-progress ingestion-refresh ingestion-status ingestion-watch compile sync-release-version article-plan
 
 help:
 	@echo "Internal Docs Bot"
@@ -34,6 +34,8 @@ help:
 	@echo "  make ingestion-status    - List configured doc sources and chunk counts"
 	@echo "  make ingestion-refresh   - Manually trigger document re-fetch and indexing"
 	@echo "  make ingestion-watch     - Watch ingestion activity (tail logs)"
+	@echo "  make article-plan        - Dry-run one 30-min article fetch batch from the RSS streams; fetches no article"
+	@echo "                             (STREAMS=\"rss_ai_stream ...\" RESOLVE=1 HEADs the picks, PER_HOST=5 PER_BATCH=60 TITLE_ONLY=host,host)"
 	@echo ""
 	@echo "Release commands:"
 	@echo "  make release         - Build OTP release locally"
@@ -154,6 +156,25 @@ ingestion-status:
 
 ingestion-refresh:
 	@$(MIX) run scripts/ingestion_refresh.exs
+
+ARTICLE_STREAMS ?= rss_ai_stream rss_macro_stream rss_engineering_stream rss_local_stream rss_gaming_stream
+ARTICLE_PLAN_DIR := $(or $(TMPDIR),/tmp)/article-plan
+
+article-plan:
+	@mkdir -p "$(ARTICLE_PLAN_DIR)"; files=""; \
+	for s in $(or $(STREAMS),$(ARTICLE_STREAMS)); do \
+		f="$(ARTICLE_PLAN_DIR)/$$s.json"; \
+		if (cd .. && $(MAKE) -s blackboard THEORY=$$s RAW=1) > "$$f" 2>/dev/null && grep -q '"evidence"' "$$f"; then \
+			files="$$files $$f"; \
+		else echo "⚠️  $$s: no snapshot (bridge slow, or no such stream) — left out of the plan"; fi; \
+	done; \
+	[ -n "$$files" ] || { echo "❌ no stream snapshot could be read"; exit 1; }; \
+	$(MIX) articles.plan $$files \
+		$(if $(RESOLVE),--resolve) \
+		$(if $(PER_HOST),--per-host $(PER_HOST)) \
+		$(if $(PER_BATCH),--per-batch $(PER_BATCH)) \
+		$(if $(GAP_MS),--gap-ms $(GAP_MS)) \
+		$(if $(TITLE_ONLY),--title-only $(TITLE_ONLY))
 
 ingestion-watch:
 	@echo "👀 Watching ingestion activity (Ctrl+C to stop)..."
