@@ -32,6 +32,17 @@ defmodule BotArmyInternalDocs.Articles.UrlNorm do
 
   def normalize(_url), do: :error
 
+  @doc """
+  The article id for an already-normalised URL: `rss-` and the first 32 hex of its
+  sha256. The same function as `BotArmyRssPolling.Article.id/1`, so a fetched article
+  and its blackboard row share one key.
+  """
+  @spec article_id(String.t()) :: String.t()
+  def article_id(normalized) when is_binary(normalized) do
+    "rss-" <>
+      (:crypto.hash(:sha256, normalized) |> Base.encode16(case: :lower) |> binary_part(0, 32))
+  end
+
   @spec host(String.t()) :: String.t()
   def host(url), do: URI.parse(url).host || ""
 

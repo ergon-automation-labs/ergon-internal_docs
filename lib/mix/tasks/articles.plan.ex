@@ -15,7 +15,7 @@ defmodule Mix.Tasks.Articles.Plan do
 
   use Mix.Task
 
-  alias BotArmyInternalDocs.Articles.{BatchPlanner, RedirectResolver}
+  alias BotArmyInternalDocs.Articles.{BatchPlanner, BoardSource, RedirectResolver}
 
   @switches [
     resolve: :boolean,
@@ -57,16 +57,8 @@ defmodule Mix.Tasks.Articles.Plan do
     body = File.read!(file)
     start = :binary.match(body, "{") |> elem(0)
     decoded = body |> binary_part(start, byte_size(body) - start) |> Jason.decode!()
-    theory = get_in(decoded, ["data", "theory"]) || decoded["data"] || decoded
-
-    candidates =
-      for e <- theory["evidence"] || [],
-          is_map(e),
-          url = e["source_url"] || get_in(e, ["metadata", "url"]),
-          is_binary(url),
-          do: %{url: url, at: e["observed_at"] || e["created_at"]}
-
-    {theory["id"] || Path.basename(file), candidates}
+    candidates = BoardSource.candidates(decoded)
+    {(List.first(candidates) || %{})[:stream] || Path.basename(file), candidates}
   end
 
   defp report(plan, opts) do

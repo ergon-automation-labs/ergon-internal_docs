@@ -12,6 +12,7 @@ defmodule BotArmyInternalDocs.Application do
       |> maybe_add_stores()
       |> maybe_add_pulse()
       |> maybe_add_ingestion()
+      |> maybe_add_article_batcher()
       |> maybe_add_consumer()
       |> Enum.reverse()
 
@@ -58,6 +59,13 @@ defmodule BotArmyInternalDocs.Application do
         | children
       ]
     end
+  end
+
+  # Off unless ARTICLE_BATCHER=1: deploying the code must not start asking third-party sites anything.
+  defp maybe_add_article_batcher(children) do
+    if BotArmyInternalDocs.Articles.Batcher.enabled?(System.get_env("ARTICLE_BATCHER")),
+      do: [BotArmyInternalDocs.Articles.Batcher | children],
+      else: children
   end
 
   defp maybe_add_consumer(children) do
