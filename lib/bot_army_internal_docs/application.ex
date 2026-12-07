@@ -13,6 +13,7 @@ defmodule BotArmyInternalDocs.Application do
       |> maybe_add_pulse()
       |> maybe_add_ingestion()
       |> maybe_add_article_batcher()
+      |> maybe_add_article_fetcher()
       |> maybe_add_consumer()
       |> Enum.reverse()
 
@@ -65,6 +66,13 @@ defmodule BotArmyInternalDocs.Application do
   defp maybe_add_article_batcher(children) do
     if BotArmyInternalDocs.Articles.Batcher.enabled?(System.get_env("ARTICLE_BATCHER")),
       do: [BotArmyInternalDocs.Articles.Batcher | children],
+      else: children
+  end
+
+  # Off unless ARTICLE_FETCHER=1: it makes real GET requests to third-party sites.
+  defp maybe_add_article_fetcher(children) do
+    if BotArmyInternalDocs.Articles.Fetcher.enabled?(System.get_env("ARTICLE_FETCHER")),
+      do: [BotArmyInternalDocs.Articles.Fetcher | children],
       else: children
   end
 

@@ -5,6 +5,8 @@ defmodule BotArmyInternalDocs.Articles.Article do
   @primary_key {:id, :string, autogenerate: false}
   @statuses ~w(queued fetched partial failed title_only)
 
+  @type t :: %__MODULE__{}
+
   schema "articles" do
     field(:url, :string)
     field(:host, :string)

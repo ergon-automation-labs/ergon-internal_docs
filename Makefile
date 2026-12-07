@@ -36,6 +36,7 @@ help:
 	@echo "  make ingestion-watch     - Watch ingestion activity (tail logs)"
 	@echo "  make article-plan        - Dry-run one 30-min article fetch batch from the RSS streams; fetches no article"
 	@echo "                             (STREAMS=\"rss_ai_stream ...\" RESOLVE=1 HEADs the picks, PER_HOST=5 PER_BATCH=60 TITLE_ONLY=host,host)"
+	@echo "                             SAMPLE=20 also GETs 20 picks (one per host, robots.txt first) and reports full/partial/failed; stores nothing"
 	@echo ""
 	@echo "Release commands:"
 	@echo "  make release         - Build OTP release locally"
@@ -171,6 +172,7 @@ article-plan:
 	[ -n "$$files" ] || { echo "❌ no stream snapshot could be read"; exit 1; }; \
 	$(MIX) articles.plan $$files \
 		$(if $(RESOLVE),--resolve) \
+		$(if $(SAMPLE),--sample $(SAMPLE)) \
 		$(if $(PER_HOST),--per-host $(PER_HOST)) \
 		$(if $(PER_BATCH),--per-batch $(PER_BATCH)) \
 		$(if $(GAP_MS),--gap-ms $(GAP_MS)) \
