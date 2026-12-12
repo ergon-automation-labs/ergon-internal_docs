@@ -31,7 +31,10 @@ defmodule BotArmyInternalDocs.Ingestion.FileWatcher do
       # container builds 2026-09-08). Run without live watching; the Poller
       # still fetches on its own schedule.
       :ignore ->
-        Logger.warning("[FileWatcher] File system backend unavailable (:ignore) — continuing without live watching")
+        Logger.warning(
+          "[FileWatcher] File system backend unavailable (:ignore) — continuing without live watching"
+        )
+
         {:ok, %{fs_pid: nil, pending_sources: %{}, timers: %{}, watched_dirs: watched}}
     end
   end
@@ -92,8 +95,8 @@ defmodule BotArmyInternalDocs.Ingestion.FileWatcher do
   end
 
   defp env_watch_paths do
-    case System.get_env("INTERNAL_DOCS_WATCH_PATHS") do
-      nil ->
+    case System.get_env("INTERNAL_DOCS_WATCH_PATHS", "") do
+      "" ->
         []
 
       raw ->

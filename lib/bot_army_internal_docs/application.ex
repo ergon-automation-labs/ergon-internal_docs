@@ -71,7 +71,7 @@ defmodule BotArmyInternalDocs.Application do
 
   # Off unless ARTICLE_FETCHER=1: it makes real GET requests to third-party sites.
   defp maybe_add_article_fetcher(children) do
-    if BotArmyInternalDocs.Articles.Fetcher.enabled?(System.get_env("ARTICLE_FETCHER")),
+    if BotArmyInternalDocs.Articles.Fetcher.enabled?(System.get_env("ARTICLE_FETCHER", "")),
       do: [BotArmyInternalDocs.Articles.Fetcher | children],
       else: children
   end

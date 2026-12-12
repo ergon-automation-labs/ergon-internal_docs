@@ -33,7 +33,10 @@ defmodule BotArmyInternalDocs.Ingestion.Fetchers.GitHubWiki do
   end
 
   defp fetch_from_github(owner, repo, path) do
-    token = System.get_env("GITHUB_TOKEN")
+    # Anonymous GitHub API access is a supportable answer (60 requests an hour, public
+    # repos only) and no node arranges a token for this bot, so the read states it:
+    # build_headers/1 already skips an empty one.
+    token = System.get_env("GITHUB_TOKEN", "")
 
     case fetch_repo_contents(owner, repo, path, token) do
       {:ok, items} ->
