@@ -11,7 +11,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
   alias BotArmyInternalDocs.Skills.ThemeExtractor
   alias BotArmyInternalDocs.Stores.{DocChunkStore, DocSourceStore}
   alias BotArmyLibraryCore.NATS.Decoder
-  alias BotArmyLibraryRuntime.NATS.Connection
+  alias BotArmyLibraryRuntime.NATS.{Connection, Reply, Requirements}
 
   @registry_heartbeat_ms 20_000
   @version Mix.Project.config()[:version]
@@ -50,8 +50,18 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
       type: :subscribe,
       description: "Embedding callback"
     },
-    %{subject: "internal_docs.query", type: :request_reply, description: "Semantic search"},
-    %{subject: "internal_docs.search", type: :request_reply, description: "Keyword search"},
+    %{
+      subject: "internal_docs.query",
+      type: :request_reply,
+      description: "Semantic search",
+      required: ["query"]
+    },
+    %{
+      subject: "internal_docs.search",
+      type: :request_reply,
+      description: "Keyword search",
+      required: ["query"]
+    },
     %{
       subject: "internal_docs.chunk.get",
       type: :request_reply,
@@ -135,16 +145,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
   @impl true
   def handle_info({:msg, msg}, state) do
     BotArmyLibraryRuntime.Tracing.with_consumer_span(msg.topic, Map.get(msg, :headers, []), fn ->
-      case decode_message(msg.body) do
-        {:ok, payload} ->
-          route_message(msg.topic, payload, msg.reply_to, state)
-
-        {:error, reason} ->
-          Logger.warning("[NATS.Consumer] Decode failed: #{inspect(reason)}")
-
-          if msg.reply_to,
-            do: send_reply(msg.reply_to, %{"ok" => false, "error" => "decode_failed"})
-      end
+      dispatch_guarded(msg, state)
     end)
 
     {:noreply, state}
@@ -174,15 +175,113 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
 
   def handle_info(_msg, state), do: {:noreply, state}
 
+  # What each request door cannot answer without. Kept as a table so the refusal
+  # and the advertised `required:` above come from one place: a door that names a
+  # field in its contract and then goes quiet when it is absent is the defect this
+  # table exists to prevent.
+  #
+  # Measured 2026-12-14: `internal_docs.query` and `internal_docs.search` answered
+  # nothing at all when asked with a payload that carried no `query` — the
+  # catch-all below logged at debug and returned `:ok`, so the caller saw silence
+  # and the fleet census reported both doors dead while they worked fine for
+  # anyone who happened to send the right field.
+  @requires %{
+    "internal_docs.query" => ["query"],
+    "internal_docs.search" => ["query"]
+  }
+
+  # A raise inside a handler used to terminate this consumer, which drains every
+  # door this bot serves: the DB handle going away (`tcp recv (idle): closed`)
+  # and the hard match in `internal_docs.source.list` were both enough. The
+  # caller saw what it sees for a door nobody serves — nothing.
+  @doc false
+  def dispatch_guarded(msg, state) do
+    case decode_message(msg.body) do
+      {:ok, payload} ->
+        case refuse_missing(msg.topic, payload, msg.reply_to) do
+          :ok -> route_message(msg.topic, payload, msg.reply_to, state)
+          :refused -> :ok
+        end
+
+      {:error, reason} ->
+        Logger.warning("[NATS.Consumer] Decode failed: #{inspect(reason)}")
+
+        if msg.reply_to,
+          do: send_reply(msg.reply_to, %{"ok" => false, "error" => "decode_failed"})
+    end
+  rescue
+    exception ->
+      refuse_raised(msg, exception, __STACKTRACE__)
+  catch
+    kind, reason ->
+      refuse_raised(msg, {kind, reason}, __STACKTRACE__)
+  end
+
+  @doc false
+  def contract_answer(topic, payload) do
+    case Requirements.check(@requires, topic, payload) do
+      :ok ->
+        :ok
+
+      # A door the table does not name has no contract to enforce here.
+      :unknown_subject ->
+        :ok
+
+      {:missing, required, missing} ->
+        {:refuse, Requirements.refuse(topic, required, missing)}
+    end
+  end
+
+  defp refuse_missing(topic, payload, reply_to) do
+    case contract_answer(topic, payload) do
+      :ok ->
+        :ok
+
+      {:refuse, body} ->
+        Logger.info("[NATS.Consumer] Refusing #{topic}: #{body}")
+        send_reply(reply_to, body)
+        :refused
+    end
+  end
+
+  defp refuse_raised(msg, exception, stacktrace) do
+    Logger.error(
+      "[NATS.Consumer] #{msg.topic} raised: #{Exception.format(:error, exception, stacktrace)}"
+    )
+
+    case Map.get(msg, :reply_to) do
+      reply_to when is_binary(reply_to) and reply_to != "" ->
+        send_reply(
+          reply_to,
+          Reply.error(
+            "#{msg.topic} raised #{inspect(exception)} — the door is alive, the handler was not",
+            :handler_raised
+          )
+        )
+
+      _ ->
+        :ok
+    end
+  end
   defp route_message("internal_docs.source.list", _payload, reply_to, _state) do
-    {:ok, sources} = DocSourceStore.list()
+    case DocSourceStore.list() do
+      {:ok, sources} ->
+        reply = %{
+          "ok" => true,
+          "sources" => Enum.map(sources, &source_to_map/1)
+        }
 
-    reply = %{
-      "ok" => true,
-      "sources" => Enum.map(sources, &source_to_map/1)
-    }
+        send_reply(reply_to, reply)
 
-    send_reply(reply_to, reply)
+      {:error, reason} ->
+        send_reply(
+          reply_to,
+          Reply.error(
+            "internal_docs.source.list could not read the store: #{inspect(reason)}",
+            :request_failed
+          )
+        )
+    end
   end
 
   defp route_message("internal_docs.source.add", payload, reply_to, _state) do
@@ -784,6 +883,19 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
   end
 
   defp send_reply(nil, _payload), do: :ok
+
+  # `Reply.*` builds a JSON binary. Re-encoding it would answer with a JSON
+  # string holding a JSON object, so the two shapes are published differently.
+  defp send_reply(reply_to, body) when is_binary(reply_to) and is_binary(body) do
+    case GenServer.call(Connection, :get_connection, 1000) do
+      {:ok, conn} -> Gnat.pub(conn, reply_to, body)
+      {:error, reason} -> Logger.warning("[NATS.Consumer] Reply failed: #{inspect(reason)}")
+    end
+  rescue
+    _ -> Logger.warning("[NATS.Consumer] Reply failed: no connection manager")
+  catch
+    :exit, _ -> Logger.warning("[NATS.Consumer] Reply failed: no connection manager")
+  end
 
   defp send_reply(reply_to, payload) when is_binary(reply_to) do
     case BotArmyLibraryRuntime.NATS.Publisher.publish(reply_to, payload) do
