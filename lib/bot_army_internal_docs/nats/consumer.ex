@@ -81,7 +81,24 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
       subject: "internal_docs.search.hybrid",
       type: :request_reply,
       description: "Hybrid search: semantic + graph headings + keyword, top-3 context enriched"
-    }
+    },
+    %{
+      subject: "events.internal_docs.source.added",
+      type: :publish,
+      description: "Doc source added event"
+    },
+    %{
+      subject: "events.internal_docs.chunk.ingested",
+      type: :publish,
+      description: "Doc chunk ingested event"
+    },
+    %{
+      subject: "events.internal_docs.doc.enriched",
+      type: :publish,
+      description: "Doc enriched event"
+    },
+    %{subject: "llm.embed.request", type: :publish, description: "Request embedding"},
+    %{subject: "llm.inference.chain", type: :publish, description: "LLM inference chain request"}
   ]
 
   def start_link(opts) do
@@ -263,6 +280,7 @@ defmodule BotArmyInternalDocs.NATS.Consumer do
         :ok
     end
   end
+
   defp route_message("internal_docs.source.list", _payload, reply_to, _state) do
     case DocSourceStore.list() do
       {:ok, sources} ->
