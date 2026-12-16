@@ -60,7 +60,10 @@ defmodule BotArmyInternalDocs.Ingestion.Chunker do
     |> List.flatten()
   end
 
-  defp split_by_headings(content) do
+  @doc """
+  Split a document into heading sections. Public for the tests; pure, no DB.
+  """
+  def split_by_headings(content) do
     lines = String.split(content, "\n")
 
     {sections, current} =
@@ -97,55 +100,116 @@ defmodule BotArmyInternalDocs.Ingestion.Chunker do
     end
   end
 
-  defp split_large_section(content) when byte_size(content) <= @max_chunk_bytes do
+  @doc """
+  Split one heading section into chunks of at most #{@max_chunk_bytes} bytes.
+
+  Public so the tests can drive the shipped code: this module's previous test file
+  re-implemented these functions, so the copy and the original agreed with each other
+  while both shipped a 39,279-byte chunk to an embedder with a 2,048-token ceiling.
+  """
+  def split_large_section(content) when byte_size(content) <= @max_chunk_bytes do
     [content]
   end
 
-  defp split_large_section(content) do
+  def split_large_section(content) do
     paragraphs = String.split(content, ~r/\n\n+/)
     chunk_paragraphs(paragraphs, [], "")
   end
 
-  defp chunk_paragraphs([], chunks, current) do
-    if current == "", do: chunks, else: chunks ++ [current]
-  end
+  defp chunk_paragraphs([], chunks, current), do: flush(chunks, current)
 
   defp chunk_paragraphs([para | rest], chunks, current) do
     candidate = if current == "", do: para, else: current <> "\n\n" <> para
 
     cond do
-      current == "" and byte_size(para) > @max_chunk_bytes ->
-        hard_split = split_by_sentence(para)
-        chunk_paragraphs(rest, chunks ++ hard_split, "")
-
       byte_size(candidate) <= @max_chunk_bytes ->
         chunk_paragraphs(rest, chunks, candidate)
 
+      byte_size(para) > @max_chunk_bytes ->
+        # A paragraph that cannot fit in any chunk, whether or not one is in flight.
+        # The old code only descended into it when `current` happened to be empty;
+        # otherwise the oversized paragraph became the accumulator and shipped whole.
+        {chunks, current} = chunk_sentences(split_by_sentence(para), chunks, current)
+        chunk_paragraphs(rest, chunks, current)
+
       true ->
-        new_chunks = if current != "", do: chunks ++ [current], else: chunks
-        chunk_paragraphs(rest, new_chunks, para)
+        chunk_paragraphs(rest, flush(chunks, current), para)
     end
   end
 
-  defp split_by_sentence(text) do
-    text
-    |> String.split(~r/(?<=[.!?])\s+/)
-    |> chunk_sentences([], "")
-  end
+  # Just the sentence list: packing is chunk_sentences/3's job, and it now returns
+  # both the finished chunks and the accumulator, so it cannot be piped here.
+  defp split_by_sentence(text), do: String.split(text, ~r/(?<=[.!?])\s+/)
 
-  defp chunk_sentences([], chunks, current) do
-    if current == "", do: chunks, else: chunks ++ [current]
-  end
+  defp chunk_sentences([], chunks, current), do: {chunks, current}
 
   defp chunk_sentences([sentence | rest], chunks, current) do
     candidate = if current == "", do: sentence, else: current <> " " <> sentence
 
-    if byte_size(candidate) <= @max_chunk_bytes do
-      chunk_sentences(rest, chunks, candidate)
-    else
-      new_chunks = if current != "", do: chunks ++ [current], else: chunks
-      chunk_sentences(rest, new_chunks, sentence)
+    cond do
+      byte_size(candidate) <= @max_chunk_bytes ->
+        chunk_sentences(rest, chunks, candidate)
+
+      byte_size(sentence) > @max_chunk_bytes ->
+        # One "sentence" can be an entire markdown table: no blank line for the
+        # paragraph split and no ". " for the sentence split, so it arrives here at
+        # whatever the document is — 39,279 bytes in the internal_docs corpus, six
+        # times the embedder's context. Slice it, keeping the last piece as the
+        # accumulator so nothing is lost and no chunk starts half-empty.
+        pieces = hard_split(sentence)
+        {done, [last]} = Enum.split(pieces, -1)
+        chunk_sentences(rest, flush(chunks, current) ++ done, last)
+
+      true ->
+        chunk_sentences(rest, flush(chunks, current), sentence)
     end
+  end
+
+  defp flush(chunks, ""), do: chunks
+  defp flush(chunks, current), do: chunks ++ [current]
+
+  # Last-resort slice for text with no usable break: the last newline that fits, else
+  # the last space, else a grapheme-safe cut. The pieces concatenate back to the input
+  # exactly, so a stray table row cannot silently disappear.
+  defp hard_split(text) when byte_size(text) <= @max_chunk_bytes, do: [text]
+
+  defp hard_split(text) do
+    window = :binary.part(text, 0, @max_chunk_bytes)
+
+    cut =
+      case last_break(window, "\n") || last_break(window, " ") do
+        nil -> grapheme_cut(window)
+        at -> at + 1
+      end
+
+    <<head::binary-size(cut), tail::binary>> = text
+    [head | hard_split(tail)]
+  end
+
+  # Only break at a separator that carries at least a quarter of a full chunk, so a
+  # table does not degenerate into a chunk per row of a few bytes each.
+  defp last_break(window, separator) do
+    case :binary.matches(window, separator) do
+      [] ->
+        nil
+
+      matches ->
+        at = matches |> List.last() |> elem(0)
+        if at >= div(byte_size(window), 4), do: at, else: nil
+    end
+  end
+
+  # Cutting a byte sequence in the middle of a multi-byte character yields invalid
+  # UTF-8, which the tokenizer would then reject at the far end.
+  defp grapheme_cut(window) do
+    size = byte_size(window)
+
+    # A UTF-8 character is at most 4 bytes, so dropping 0..3 trailing bytes always
+    # lands on a character boundary. Checking the prefix is what proves it.
+    Enum.find_value(0..3, size, fn dropped ->
+      limit = size - dropped
+      if String.valid?(:binary.part(window, 0, limit)), do: limit
+    end)
   end
 
   defp sync_chunk_to_graph(source_id, name, path, chunk, heading, chunk_index) do

@@ -1,27 +1,39 @@
 defmodule BotArmyInternalDocs.Ingestion.ChunkerTest do
+  @moduledoc """
+  Chunk sizing, against the shipped module.
+
+  This file used to re-implement the splitting functions and test the copy. Both the
+  copy and the original carried the same hole, so the suite stayed green while a
+  markdown table shipped to the embedder as a single 39,279-byte chunk (measured in
+  `ergon_internal_docs` on 2026-12-16: 200 of 26,915 chunks were over the model's
+  2,048-token context, and all 200 had a vector that described only their first
+  ~6,200 characters because the fallback provider truncated them silently).
+
+  The lesson: assert on the code that runs. Nothing here mirrors an implementation.
+  """
   use ExUnit.Case
-  @moduletag :ingestion
 
-  describe "chunk_document/2" do
-    test "chunks a document with headings" do
-      doc = %{
-        content: "# Intro\n\nIntro paragraph.\n\n# Details\n\nDetail paragraph.",
-        path: "/tmp/test.md",
-        name: "test.md"
-      }
+  alias BotArmyInternalDocs.Ingestion.Chunker
 
-      # chunk_document calls DocChunkStore which needs DB, just test the split logic
-      sections = split_by_headings(doc.content)
-      assert length(sections) == 2
-      assert Enum.at(sections, 0).heading == "Intro"
-      assert Enum.at(sections, 1).heading == "Details"
-    end
+  @max 2048
+
+  defp table(rows) do
+    header = "| symbol | verdict | stop | breakout | sector | bars as of |\n"
+    sep = "|---|---|---|---|---|---|\n"
+
+    body =
+      Enum.map_join(1..rows, "", fn i ->
+        "| SYM#{i} | refused | structure | none | Health Care | 2026-11-1#{rem(i, 9)} |\n"
+      end)
+
+    header <> sep <> body
   end
 
-  describe "split_by_headings" do
+  defp squash(text), do: text |> String.replace(~r/\s+/, " ") |> String.trim()
+
+  describe "split_by_headings/1" do
     test "splits single heading with content" do
-      content = "# Introduction\n\nThis is the intro paragraph."
-      sections = split_by_headings(content)
+      sections = Chunker.split_by_headings("# Introduction\n\nThis is the intro paragraph.")
 
       assert length(sections) == 1
       assert hd(sections).heading == "Introduction"
@@ -29,17 +41,16 @@ defmodule BotArmyInternalDocs.Ingestion.ChunkerTest do
     end
 
     test "splits multiple headings" do
-      content = "# First\n\nFirst content.\n\n# Second\n\nSecond content."
-      sections = split_by_headings(content)
+      sections =
+        Chunker.split_by_headings("# First\n\nFirst content.\n\n# Second\n\nSecond content.")
 
       assert length(sections) == 2
       assert Enum.at(sections, 0).heading == "First"
       assert Enum.at(sections, 1).heading == "Second"
     end
 
-    test "handles content before first heading" do
-      content = "Preamble text.\n\n# First Heading\n\nFirst content."
-      sections = split_by_headings(content)
+    test "handles content before the first heading" do
+      sections = Chunker.split_by_headings("Preamble text.\n\n# First Heading\n\nFirst content.")
 
       assert length(sections) == 2
       assert Enum.at(sections, 0).heading == nil
@@ -47,14 +58,12 @@ defmodule BotArmyInternalDocs.Ingestion.ChunkerTest do
     end
 
     test "handles empty content" do
-      sections = split_by_headings("")
-      # Empty input produces no meaningful sections
-      assert length(sections) <= 1
+      assert length(Chunker.split_by_headings("")) <= 1
     end
 
-    test "handles h2, h3 headings" do
-      content = "## Sub Title\n\nSub content.\n### Deeper\n\nDeeper content."
-      sections = split_by_headings(content)
+    test "handles h2 and h3 headings" do
+      sections =
+        Chunker.split_by_headings("## Sub Title\n\nSub content.\n### Deeper\n\nDeeper content.")
 
       assert length(sections) == 2
       assert Enum.at(sections, 0).heading == "Sub Title"
@@ -62,80 +71,88 @@ defmodule BotArmyInternalDocs.Ingestion.ChunkerTest do
     end
   end
 
-  describe "split_large_section" do
-    test "keeps small sections as single chunk" do
-      content = "Short content."
-      chunks = split_large_section(content)
-      assert chunks == [content]
+  describe "split_large_section/1 — ordinary prose" do
+    test "keeps a small section as one chunk" do
+      assert Chunker.split_large_section("Short content.") == ["Short content."]
     end
 
-    test "splits by paragraphs when too large" do
+    test "splits on paragraph boundaries" do
       para = String.duplicate("word ", 600)
-      content = para <> "\n\n" <> para
-      chunks = split_large_section(content)
+      chunks = Chunker.split_large_section(para <> "\n\n" <> para)
+
       assert length(chunks) >= 2
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max))
+      # The separator between whole paragraphs is preserved, as it always was.
+      assert Enum.join(chunks, "\n\n") |> squash() == squash(para <> "\n\n" <> para)
+    end
+
+    test "packs sentences when one paragraph exceeds the ceiling" do
+      sentence = "This sentence exists only to consume bytes in a test. "
+      long = String.duplicate(sentence, 120)
+
+      chunks = Chunker.split_large_section(long)
+
+      assert length(chunks) > 1
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max))
+      assert Enum.join(chunks, " ") |> squash() == squash(long)
     end
   end
 
-  # Mirror the private logic for unit testing without DB dependency
-  defp split_by_headings(content) do
-    lines = String.split(content, "\n")
+  describe "split_large_section/1 — the case that shipped broken" do
+    test "a markdown table with no blank lines is sliced, not shipped whole" do
+      doc = table(600)
+      assert byte_size(doc) > 10 * @max, "fixture should be far past the ceiling"
 
-    {sections, current} =
-      Enum.reduce(lines, {[], %{heading: nil, content: ""}}, fn line,
-                                                                {sections_acc, current_acc} ->
-        if Regex.match?(~R/^#{1,6}\s+/, line) do
-          heading = line |> String.replace(~R/^#{1,6}\s+/, "") |> String.trim()
+      chunks = Chunker.split_large_section(doc)
 
-          if current_acc.content == "" and is_nil(current_acc.heading) do
-            {sections_acc, %{heading: heading, content: ""}}
-          else
-            {sections_acc ++ [current_acc], %{heading: heading, content: ""}}
-          end
-        else
-          trimmed = String.trim(line)
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max)),
+             "chunk sizes: #{inspect(Enum.map(chunks, &byte_size/1))}"
 
-          if trimmed == "" and current_acc.content == "" do
-            {sections_acc, current_acc}
-          else
-            new_content =
-              if current_acc.content == "",
-                do: trimmed,
-                else: current_acc.content <> "\n" <> trimmed
-
-            {sections_acc, %{current_acc | content: new_content}}
-          end
-        end
-      end)
-
-    if current.content != "" or is_nil(current.heading) do
-      sections ++ [current]
-    else
-      sections
+      assert length(chunks) >= div(byte_size(doc), @max)
+      # Not one row per chunk either: a table should not degenerate into 600 pieces.
+      assert length(chunks) <= div(byte_size(doc), div(@max, 4))
+      assert Enum.join(chunks) |> squash() == squash(doc)
     end
-  end
 
-  defp split_large_section(content) do
-    if byte_size(content) <= 2048 do
-      [content]
-    else
-      paragraphs = String.split(content, ~r/\n\n+/)
-      chunk_paragraphs(paragraphs, [], "")
+    test "an oversized paragraph after an ordinary one is still split" do
+      # The old code only descended into an oversized paragraph when no chunk was in
+      # flight; otherwise it became the accumulator and shipped whole at the end.
+      doc = String.duplicate("Ordinary prose. ", 60) <> "\n\n" <> table(400)
+
+      chunks = Chunker.split_large_section(doc)
+
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max)),
+             "chunk sizes: #{inspect(Enum.map(chunks, &byte_size/1))}"
+
+      assert Enum.join(chunks) |> squash() == squash(doc)
     end
-  end
 
-  defp chunk_paragraphs([], chunks, current) do
-    if current == "", do: chunks, else: chunks ++ [current]
-  end
+    test "text with no whitespace at all is cut on a character boundary" do
+      blob = String.duplicate("abcdefghi", 900)
+      chunks = Chunker.split_large_section(blob)
 
-  defp chunk_paragraphs([para | rest], chunks, current) do
-    candidate = if current == "", do: para, else: current <> "\n\n" <> para
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max))
+      assert Enum.all?(chunks, &String.valid?/1)
+      assert Enum.join(chunks) == blob
+    end
 
-    if byte_size(candidate) <= 2048 do
-      chunk_paragraphs(rest, chunks, candidate)
-    else
-      new_chunks = if current != "", do: chunks ++ [current], else: chunks
-      chunk_paragraphs(rest, new_chunks, para)
+    test "multi-byte characters are never split in half" do
+      blob = String.duplicate("世界は広い。", 900)
+      chunks = Chunker.split_large_section(blob)
+
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max))
+      assert Enum.all?(chunks, &String.valid?/1), "a cut landed inside a character"
+      assert Enum.join(chunks) == blob
+    end
+
+    test "a single line longer than the ceiling is sliced at word boundaries" do
+      line = String.duplicate("token ", 1000) |> String.trim()
+      chunks = Chunker.split_large_section(line)
+
+      assert Enum.all?(chunks, &(byte_size(&1) <= @max))
+      # Slicing at a space keeps the words whole.
+      assert Enum.all?(chunks, &(not String.ends_with?(&1, "toke")))
+      assert Enum.join(chunks, " ") |> squash() == squash(line)
     end
   end
 end
