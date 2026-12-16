@@ -50,13 +50,22 @@ defmodule BotArmyInternalDocs.Ingestion.Poller do
   end
 
   def handle_cast({:fetch_source, source_id}, state) do
-    case DocSourceStore.get(source_id) do
+    case resolve_source(DocSourceStore.get(source_id)) do
       {:ok, source} -> poll_source(source)
-      {:error, :not_found} -> Logger.warning("[Poller] Source not found: #{source_id}")
+      :not_found -> Logger.warning("[Poller] Source not found: #{source_id}")
     end
 
     {:noreply, state}
   end
+
+  @doc """
+  Normalizes `DocSourceStore.get/1`, which returns the struct itself on success and
+  `{:error, :not_found}` otherwise — not an `{:ok, source}` tuple. Matching the tuple
+  crashed the Poller on every `internal_docs.ingest` that named a source, which also
+  dropped every chunk after the crash point in that source.
+  """
+  def resolve_source(%{__struct__: _} = source), do: {:ok, source}
+  def resolve_source({:error, :not_found}), do: :not_found
 
   defp schedule_poll do
     Process.send_after(self(), :poll, @default_interval_ms)
